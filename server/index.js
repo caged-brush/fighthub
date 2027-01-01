@@ -17,7 +17,6 @@ import postsRoute from "./routes/posts.js";
 import followersRoute from "./routes/followers.js";
 import likesRoute from "./routes/likes.js";
 import usersRoute from "./routes/users.js";
-import authRoutes from "./routes/auth.js";
 import profileRoutes from "./routes/profile.js";
 import setupSocket from "./socket.js";
 import requireAuth from "./middleware/requireAuth.js";
@@ -28,47 +27,17 @@ import fightClipsRoutes from "./routes/fightClipsRoutes.js";
 import supabase, { supabaseAdmin } from "./config/supabase.js";
 import gymRoutes from "./routes/gymRoutes.js";
 import coachRoutes from "./routes/coachRoutes.js";
-import debugRoutes from "./routes/debug.js";
+import { createRateLimiter, uploadFilename, IMAGE_MIME } from "./middleware/security.js";
 env.config();
 
 const app = express();
-app.get("/debug/whoami", async (req, res) => {
-  const auth = req.headers.authorization || "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : null;
-
-  if (!token) return res.status(401).json({ ok: false, error: "no token" });
-
-  const { data, error } = await supabase.auth.getUser(token);
-
-  return res.json({
-    ok: !!data?.user && !error,
-    error: error?.message || null,
-    userId: data?.user?.id || null,
-    email: data?.user?.email || null,
-    supabaseUrl: process.env.SUPABASE_URL,
-  });
-});
 
 // ===== CORS CONFIG (no more manual IP switching) =====
 const allowedOrigins = [
-  "http://localhost:3000", // local web dev
-  "http://localhost:19006", // Expo web
-  "exp://10.50.107.251:8081", // Expo LAN (for dev only)
-  "https://fighthub.onrender.com", // Render backend
-  "https://yourfrontenddomain.com", // placeholder for deployed frontend
+  "https://kavyx.tech", "https://www.kavyx.tech", "https://fighthub.onrender.com",
+  ...(process.env.CORS_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean),
+  ...(process.env.NODE_ENV !== "production" ? ["http://localhost:3000", "http://localhost:19006"] : []),
 ];
-
-// app.use(
-//   cors({
-//     origin: function (origin, callback) {
-//       if (!origin) return callback(null, true); // allow mobile or postman
-//       if (allowedOrigins.includes(origin)) return callback(null, true);
-//       return callback(new Error("Not allowed by CORS"));
-//     },
-//     credentials: true,
-//     methods: ["GET", "POST", "PUT", "DELETE"],
-//   })
-// );
 
 // ===== PATH SETUP =====
 const __filename = fileURLToPath(import.meta.url);
@@ -78,28 +47,27 @@ const __dirname = path.dirname(__filename);
 
 // ===== MIDDLEWARE =====
 
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+app.disable("x-powered-by");
+// Set TRUST_PROXY_HOPS=1 on Render when requests pass through one trusted proxy.
+if (/^[1-9]\d*$/.test(process.env.TRUST_PROXY_HOPS || "")) app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS));
+app.use(createRateLimiter({ limit: 300, windowMs: 60_000 }));
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
 app.use(
   cors({
     origin: function (origin, callback) {
       if (!origin) return callback(null, true);
       if (allowedOrigins.includes(origin)) return callback(null, true);
-      return callback(new Error("Not allowed by CORS"));
+      return callback(null, false);
     },
     credentials: true,
-    methods: ["GET", "POST", "PUT", "DELETE"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   }),
 );
 
 app.use(cookieParser());
 app.use(passport.initialize());
-
-app.use((req, res, next) => {
-  console.log("➡️", req.method, req.originalUrl);
-  next();
-});
 
 app.use((req, res, next) => {
   const start = Date.now();
@@ -108,7 +76,7 @@ app.use((req, res, next) => {
       "[REQ]",
       res.statusCode,
       req.method,
-      req.originalUrl,
+      req.route?.path || "[unmatched]",
       `${Date.now() - start}ms`,
     );
   });
@@ -118,109 +86,61 @@ app.use((req, res, next) => {
 // ===== EMAIL SETUP =====
 
 // ===== FILE UPLOAD SETUP =====
-const uploadDir = path.join(__dirname, "uploads");
-if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir);
+const uploadDir = path.join(__dirname, "private-uploads");
+fs.mkdirSync(uploadDir, { recursive: true });
 
 const storage = multer.diskStorage({
   destination: (_, __, cb) => cb(null, uploadDir),
-  filename: (_, file, cb) =>
-    cb(null, Date.now() + path.extname(file.originalname)),
+  filename: (_, file, cb) => {
+    const name = uploadFilename(file.mimetype);
+    if (!name) return cb(new Error("Unsupported media type"));
+    cb(null, name);
+  },
 });
-const upload = multer({ storage });
-
-// ===== VALIDATION MIDDLEWARE =====
-function validateUserInput(req, res, next) {
-  const { fname, lname, email, password, confirm } = req.body;
-
-  const validEmail = (email) =>
-    /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,3})+$/.test(email);
-  const validPassword = (pwd) =>
-    /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/.test(
-      pwd,
-    );
-
-  if (req.path === "/register") {
-    if (![fname, lname, email, password, confirm].every(Boolean))
-      return res.status(401).json({ error: "Missing credentials" });
-    if (!validEmail(email))
-      return res.status(401).json({ error: "Invalid email" });
-    if (!validPassword(password))
-      return res.status(401).json({
-        error:
-          "Password must be at least 8 characters long and include uppercase, lowercase, digit, and special char",
-      });
-    if (password !== confirm)
-      return res.status(401).json({ error: "Passwords do not match" });
-  } else if (req.path === "/login") {
-    if (![email, password].every(Boolean))
-      return res.status(401).json({ error: "Missing credentials" });
-    if (!validEmail(email))
-      return res.status(401).json({ error: "Invalid email" });
-  }
-
-  next();
-}
+const upload = multer({ storage, limits: { fileSize: 100 * 1024 * 1024, files: 1, fields: 10, parts: 12 },
+  fileFilter: (_, file, cb) => cb(null, Boolean(uploadFilename(file.mimetype))) });
+const imageUpload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 5, parts: 7 },
+  fileFilter: (_, file, cb) => cb(null, Object.hasOwn(IMAGE_MIME, file.mimetype)) });
+const mediaLimiter = createRateLimiter({ limit: 15, windowMs: 60_000, key: req => req.user?.id || req.ip });
 
 // ===== ROUTES =====
 
-app.use(postsRoute(supabase, upload, uploadDir));
-app.use(followersRoute(supabase));
-app.use(likesRoute(supabase));
+app.use(postsRoute(supabase, upload, uploadDir, requireAuth, mediaLimiter));
+app.use(followersRoute(supabase, requireAuth));
+app.use(likesRoute(supabase, requireAuth));
 app.use("/", usersRoute(supabase, requireAuth));
-//app.use(authRoutes(supabase, createToken, validateUserInput));
-app.use(profileRoutes(supabase, upload, requireAuth));
+app.use(profileRoutes(supabase, imageUpload, requireAuth, mediaLimiter));
 app.use("/fighters", fightersRoute(supabase, requireAuth));
 app.use("/scouts", scoutsRoutes(supabase, requireAuth));
 app.use("/scout", scoutWatchlistRoutes(supabase, requireAuth));
 app.use("/inbox", inboxRoutes(supabase, requireAuth));
-app.use("/fight-clips", fightClipsRoutes(supabase, supabaseAdmin, requireAuth));
+app.use("/fight-clips", fightClipsRoutes(supabase, supabaseAdmin, requireAuth, mediaLimiter));
 app.use("/booking", bookingRoutes);
 app.use("/auth", authProfileRoutes);
 app.use("/fights", fightsRoutes);
 app.use("/coach", coachRoutes);
 app.use("/gyms", gymRoutes);
-app.use("/debug", debugRoutes);
-
-// ===== STATIC FILES =====
-app.use("/uploads", express.static(uploadDir));
-
-console.log("SUPABASE ENV:", {
-  url: process.env.SUPABASE_URL,
-  anonPrefix: (process.env.SUPABASE_ANON_KEY || "").slice(0, 10),
-});
-
-console.log("[SUPABASE ENV]", {
-  url: process.env.SUPABASE_URL,
-  anonPrefix: (process.env.SUPABASE_ANON_KEY || "").slice(0, 10),
-  servicePrefix: (process.env.SUPABASE_SERVICE_ROLE_KEY || "").slice(0, 10),
-  sameKey:
-    (process.env.SUPABASE_ANON_KEY || "").trim() ===
-    (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim(),
-});
-
-(async () => {
-  const { data, error } = await supabaseAdmin
-    .from("fight_slots")
-    .select("id")
-    .limit(1);
-
-  console.log("[SUPABASE ADMIN TEST]", {
-    ok: !error,
-    error,
-    rows: data?.length,
-  });
-})();
-
 // ===== SOCKET.IO SETUP =====
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
   cors: { origin: allowedOrigins, methods: ["GET", "POST"], credentials: true },
+  maxHttpBufferSize: 64 * 1024,
+  allowRequest: (req, cb) => cb(null, !req.headers.origin || allowedOrigins.includes(req.headers.origin)),
 });
 
-setupSocket(io, supabase);
+setupSocket(io, supabaseAdmin);
 
 // ===== HEALTH CHECK =====
 app.get("/", (req, res) => res.send("FightHub backend is running ✅"));
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err instanceof multer.MulterError) return res.status(err.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ message: "Upload exceeds allowed limits" });
+  if (err.status === 413) return res.status(413).json({ message: "Request too large" });
+  if (err.status === 400) return res.status(400).json({ message: "Invalid request" });
+  console.error("[REQUEST] failed");
+  return res.status(500).json({ message: "Internal server error" });
+});
 
 // ===== SERVER START =====
 const port = process.env.PORT || 5001;

@@ -44,7 +44,6 @@ function AppNavigator() {
   const { isLoading, userToken, isOnBoarded, userId, role } =
     useContext(AuthContext);
 
-  console.log("User Token:", userToken);
   console.log("User ID:", userId);
   console.log("Is OnBoarded:", isOnBoarded);
   console.log("Role:", role);

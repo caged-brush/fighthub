@@ -7,7 +7,9 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
-    "postinstall": "npm rebuild bcrypt --build-from-source"
+    "postinstall": "npm rebuild bcrypt --build-from-source",
+    "prestart": "npm run build",
+    "test": "node --test tests/*.test.js"
   },
   "keywords": [],
   "author": "",

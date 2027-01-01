@@ -66,7 +66,7 @@ export default function FightOpportunityDetailsScreen({ route, navigation }) {
       setData(res);
     } catch (e) {
       console.log("STATUS:", e?.status);
-      console.log("DATA:", e?.data);
+
       Alert.alert("Error", e?.message || "Failed to load opportunity");
     } finally {
       setLoading(false);

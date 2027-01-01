@@ -148,8 +148,6 @@ export default function ScoutOnboarding() {
         throw new Error(message);
       }
 
-      console.log("SCOUT ONBOARDING RESPONSE:", data);
-
       await completeOnboarding();
     } catch (err) {
       console.log("ERROR:", err?.message);

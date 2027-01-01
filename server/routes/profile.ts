@@ -2,6 +2,7 @@ import express, { Request, Response, Router } from "express";
 import fs from "fs";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { RequestHandler } from "express";
+import { validateMediaFile } from "../middleware/security.js";
 
 interface ErrorResponse {
   message: string;
@@ -63,12 +64,14 @@ export default function profileRoutes(
   supabase: SupabaseClient,
   upload: UploadMiddleware,
   requireAuth: RequestHandler,
+  mediaLimiter: RequestHandler,
 ): Router {
   const router = express.Router();
 
   router.put(
     "/change-profile-pic",
     requireAuth,
+    mediaLimiter,
     upload.single("profile_picture"),
     async (
       req: Request<unknown, ChangeProfilePicResponse | ErrorResponse>,
@@ -85,7 +88,10 @@ export default function profileRoutes(
       }
 
       try {
-        const filename = `${userId}-${Date.now()}-${req.file.originalname}`;
+        if (!(await validateMediaFile(req.file.path, req.file.mimetype))) {
+          return res.status(400).json({ message: "Invalid image file" });
+        }
+        const filename = `${userId}-${req.file.filename}`;
 
         const { data, error } = await supabase.storage
           .from("profiles")
@@ -110,8 +116,10 @@ export default function profileRoutes(
           profile_picture_url: data.path,
         });
       } catch (err) {
-        console.error(err);
+        console.error("Profile picture upload failed");
         return res.status(500).json({ message: "Upload failed" });
+      } finally {
+        if (req.file?.path) fs.rmSync(req.file.path, { force: true });
       }
     },
   );

@@ -135,7 +135,6 @@ const Signup = () => {
         },
       });
 
-      console.log("SIGNUP RAW:", { data, error });
 
       if (error) {
         Alert.alert("Signup failed", error.message);
@@ -170,20 +169,6 @@ const Signup = () => {
     }
   };
 
-  const sendDebugLog = async (payload) => {
-    try {
-      await fetch(`${API_URL}/debug`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-    } catch (e) {
-      console.log("Failed to send debug log:", e?.message);
-    }
-  };
-
   const handleAppleSignup = async () => {
     if (submitting) return;
 
@@ -195,18 +180,7 @@ const Signup = () => {
     setSubmitting(true);
 
     try {
-      await sendDebugLog({
-        stage: "apple-signup-start",
-        selectedRole,
-        timestamp: new Date().toISOString(),
-      });
-
       const isAvailable = await AppleAuthentication.isAvailableAsync();
-
-      await sendDebugLog({
-        stage: "apple-availability",
-        isAvailable,
-      });
 
       if (!isAvailable) {
         throw new Error("Apple Sign In is not available on this device.");
@@ -219,15 +193,6 @@ const Signup = () => {
         ],
       });
 
-      await sendDebugLog({
-        stage: "apple-credential-received",
-        hasIdentityToken: !!credential.identityToken,
-        user: credential.user,
-        email: credential.email,
-        fullName: credential.fullName,
-        realUserStatus: credential.realUserStatus,
-      });
-
       if (!credential.identityToken) {
         throw new Error("Apple did not return an identity token");
       }
@@ -235,20 +200,6 @@ const Signup = () => {
       const { data, error } = await supabase.auth.signInWithIdToken({
         provider: "apple",
         token: credential.identityToken,
-      });
-
-      await sendDebugLog({
-        stage: "supabase-apple-result",
-        hasSession: !!data?.session,
-        userId: data?.user?.id,
-        error: error
-          ? {
-              message: error.message,
-              code: error.code,
-              status: error.status,
-              name: error.name,
-            }
-          : null,
       });
 
       if (error) throw error;
@@ -270,13 +221,6 @@ const Signup = () => {
 
       const roleJson = await roleRes.json();
 
-      await sendDebugLog({
-        stage: "set-role-result",
-        ok: roleRes.ok,
-        status: roleRes.status,
-        response: roleJson,
-      });
-
       if (!roleRes.ok) {
         throw new Error(roleJson.message || "Failed to set role");
       }
@@ -292,16 +236,6 @@ const Signup = () => {
         role: selectedRole,
       });
     } catch (e) {
-      await sendDebugLog({
-        stage: "apple-signup-catch",
-        error: {
-          message: e?.message,
-          code: e?.code,
-          status: e?.status,
-          name: e?.name,
-        },
-      });
-
       Alert.alert(
         "Apple Sign Up failed",
         e?.message || "Something went wrong. Please try again.",

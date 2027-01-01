@@ -1,59 +1,48 @@
 // socket.js
-import jwt from "jsonwebtoken";
+import { supabaseAsUser } from "./config/supabaseUser.js";
+import { isUuid } from "./middleware/security.js";
 import { sendPushNotification } from "./utils/sendPushNotification.js";
 
-export default function setupSocket(io, supabase) {
+export default function setupSocket(io, supabaseAdmin) {
   const users = new Map();
   const norm = (v) => String(v ?? "").trim();
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     const raw = socket.handshake?.auth?.token;
-
-    console.log("[socket auth] hasToken=", !!raw, "len=", raw?.length);
-    console.log("[socket auth] hasSecret=", !!process.env.JWT_SECRET);
-
-    if (!raw) return next(new Error("unauthorized:missing_token"));
-
+    if (typeof raw !== "string") return next(new Error("unauthorized"));
     const token = raw.startsWith("Bearer ") ? raw.slice(7) : raw;
-
-    if (!process.env.JWT_SECRET) {
-      return next(new Error("unauthorized:missing_server_secret"));
-    }
-
     try {
-      const decoded = jwt.decode(token);
-      console.log(
-        "[socket auth] decoded keys:",
-        decoded ? Object.keys(decoded) : null,
-      );
-      console.log("[socket auth] decoded exp:", decoded?.exp);
-
-      const payload = jwt.verify(token, process.env.JWT_SECRET);
-
-      const uid = String(
-        payload?.id || payload?.userId || payload?.sub || "",
-      ).trim();
-
-      if (!uid) return next(new Error("unauthorized:missing_uid_claim"));
-
-      socket.data.userId = uid;
+      const { data, error } = await supabaseAdmin.auth.getUser(token);
+      if (error || !isUuid(data?.user?.id)) return next(new Error("unauthorized"));
+      socket.data.userId = data.user.id;
+      socket.data.accessToken = token;
       return next();
-    } catch (e) {
-      console.log("[socket auth] verify error:", e?.name, e?.message);
-      return next(new Error(`unauthorized:${e?.name || "verify_failed"}`));
+    } catch {
+      return next(new Error("unauthorized"));
     }
   });
 
   io.on("connection", (socket) => {
     const uid = socket.data.userId;
-    console.log(`Socket connected: ${socket.id} user=${uid}`);
+    const supabase = supabaseAsUser(socket.data.accessToken);
+    let windowStart = Date.now(), events = 0;
+    socket.use(async (_, next) => {
+      if (Date.now() - windowStart >= 60_000) { windowStart = Date.now(); events = 0; }
+      if (++events > 60) return next(new Error("rate limited"));
+      try {
+        const { data, error } = await supabaseAdmin.auth.getUser(socket.data.accessToken);
+        if (error || data?.user?.id !== uid) { socket.disconnect(true); return; }
+        return next();
+      } catch { return next(new Error("unauthorized")); }
+    });
 
     if (!users.has(uid)) users.set(uid, new Set());
     users.get(uid).add(socket.id);
 
-    socket.on("load-messages", async ({ recipientId }) => {
+    socket.on("load-messages", async (payload) => {
+      const { recipientId } = payload || {};
       const rid = norm(recipientId);
-      if (!rid) return;
+      if (!isUuid(rid)) return;
 
       try {
         const { data, error } = await supabase
@@ -62,21 +51,22 @@ export default function setupSocket(io, supabase) {
           .or(
             `and(sender_id.eq.${uid},recipient_id.eq.${rid}),and(sender_id.eq.${rid},recipient_id.eq.${uid})`,
           )
-          .order("timestamp", { ascending: true });
+          .order("timestamp", { ascending: false }).limit(100);
 
         if (error) throw error;
 
-        io.to(socket.id).emit("message-history", data || []);
+        io.to(socket.id).emit("message-history", (data || []).reverse());
       } catch (err) {
         console.error("Error loading message history:", err?.message || err);
       }
     });
 
-    socket.on("private-message", async ({ recipientId, message }) => {
+    socket.on("private-message", async (payload) => {
+      const { recipientId, message } = payload || {};
       const rid = norm(recipientId);
       const msg = typeof message === "string" ? message.trim() : "";
 
-      if (!rid || !msg) return;
+      if (!isUuid(rid) || !msg || msg.length > 4000) return;
 
       const sid = uid;
 
@@ -97,7 +87,7 @@ export default function setupSocket(io, supabase) {
         return;
       }
 
-      const payload = {
+      const outgoing = {
         id: saved.id,
         message: saved.message,
         senderId: saved.sender_id,
@@ -108,14 +98,14 @@ export default function setupSocket(io, supabase) {
       const recipientSockets = users.get(rid);
       if (recipientSockets) {
         for (const socketId of recipientSockets) {
-          io.to(socketId).emit("private-message", payload);
+          io.to(socketId).emit("private-message", outgoing);
         }
       }
 
       const senderSockets = users.get(sid);
       if (senderSockets) {
         for (const socketId of senderSockets) {
-          io.to(socketId).emit("private-message", payload);
+          io.to(socketId).emit("private-message", outgoing);
         }
       }
 
@@ -165,7 +155,7 @@ export default function setupSocket(io, supabase) {
         if (set.size === 0) users.delete(uid);
       }
 
-      console.log(`Socket disconnected: ${socket.id} user=${uid}`);
+      
     });
   });
 }

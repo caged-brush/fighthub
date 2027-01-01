@@ -90,7 +90,7 @@ export const AuthProvider = ({ children }) => {
     if (!userToken) return;
 
     registerForPushNotificationsAsync(userToken)
-      .then((token) => console.log("Expo push token:", token))
+      .then(() => {})
       .catch((err) =>
         console.log("Push notification setup failed:", err.message),
       );

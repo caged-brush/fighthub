@@ -1,9 +1,15 @@
 import express from "express";
+import { supabaseAsUser } from "../config/supabaseUser.js";
+import { isUuid } from "../middleware/security.js";
 const router = express.Router();
 
-export default function followersRoute(supabase) {
-  router.post("/follow", async (req, res) => {
-    const { followerId, followingId } = req.body;
+export default function followersRoute(supabase, requireAuth) {
+  router.post("/follow", requireAuth, async (req, res) => {
+    const followerId = req.user.id;
+    if (req.body?.followerId && req.body.followerId !== followerId) return res.status(403).json({ message: "Forbidden" });
+    const supabase = supabaseAsUser(req.accessToken);
+    const { followingId } = req.body;
+    if (!isUuid(followingId) || followerId === followingId) return res.status(400).json({ message: "Invalid followingId" });
     try {
       // Check if already following
       const { data: existingFollow, error: checkError } = await supabase
@@ -33,8 +39,12 @@ export default function followersRoute(supabase) {
     }
   });
 
-  router.post("/unfollow", async (req, res) => {
-    const { followerId, followingId } = req.body;
+  router.post("/unfollow", requireAuth, async (req, res) => {
+    const followerId = req.user.id;
+    if (req.body?.followerId && req.body.followerId !== followerId) return res.status(403).json({ message: "Forbidden" });
+    const supabase = supabaseAsUser(req.accessToken);
+    const { followingId } = req.body;
+    if (!isUuid(followingId) || followerId === followingId) return res.status(400).json({ message: "Invalid followingId" });
     try {
       const { error } = await supabase
         .from("followers")
@@ -50,8 +60,12 @@ export default function followersRoute(supabase) {
     }
   });
 
-  router.post("/is-following", async (req, res) => {
-    const { followerId, followingId } = req.body;
+  router.post("/is-following", requireAuth, async (req, res) => {
+    const followerId = req.user.id;
+    if (req.body?.followerId && req.body.followerId !== followerId) return res.status(403).json({ message: "Forbidden" });
+    const supabase = supabaseAsUser(req.accessToken);
+    const { followingId } = req.body;
+    if (!isUuid(followingId) || followerId === followingId) return res.status(400).json({ message: "Invalid followingId" });
     try {
       const { data, error } = await supabase
         .from("followers")

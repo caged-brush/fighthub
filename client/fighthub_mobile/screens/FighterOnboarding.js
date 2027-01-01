@@ -216,7 +216,7 @@ export default function FighterOnboarding() {
       }
 
       console.log("FIGHTER /me status:", res.status);
-      console.log("FIGHTER /me body:", data);
+
 
       if (!res.ok) {
         const msg =
@@ -231,8 +231,6 @@ export default function FighterOnboarding() {
         const msg = data?.message || "Failed to save fighter profile";
         throw new Error(msg);
       }
-
-      console.log("FIGHTER ONBOARDING RESPONSE:", data);
       await completeOnboarding();
     } catch (err) {
       console.error("FIGHTER ONBOARDING ERROR:", err?.message);
