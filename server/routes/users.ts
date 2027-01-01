@@ -212,7 +212,7 @@ export default function usersRoute(
     "/users/:id/last-message",
     requireAuth,
     async (
-      req: Request<UserParams, LastMessageResponse | ErrorResponse>,
+      req: Request,
       res: Response<LastMessageResponse | ErrorResponse>,
     ) => {
       const { id } = req.params;
