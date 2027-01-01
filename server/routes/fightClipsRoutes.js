@@ -1,49 +1,38 @@
 import express from "express";
 import crypto from "crypto";
+import { videoExtension, ownedClipPath, MAX_CLIP_BYTES, VIDEO_MIME } from "../middleware/security.js";
 const router = express.Router();
 
-function extractYouTubeId(url) {
-  if (!url) return null;
-  const s = String(url).trim();
-
-  // youtu.be/VIDEO_ID
-  let m = s.match(/youtu\.be\/([a-zA-Z0-9_-]{6,})/);
-  if (m?.[1]) return m[1];
-
-  // youtube.com/watch?v=VIDEO_ID
-  m = s.match(/[?&]v=([a-zA-Z0-9_-]{6,})/);
-  if (m?.[1]) return m[1];
-
-  // youtube.com/shorts/VIDEO_ID
-  m = s.match(/youtube\.com\/shorts\/([a-zA-Z0-9_-]{6,})/);
-  if (m?.[1]) return m[1];
-
-  // youtube.com/embed/VIDEO_ID
-  m = s.match(/youtube\.com\/embed\/([a-zA-Z0-9_-]{6,})/);
-  if (m?.[1]) return m[1];
-
-  return null;
+function extractYouTubeId(value) {
+  if (typeof value !== "string" || value.length > 2048) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+    let id = null;
+    if (url.hostname === "youtu.be") id = url.pathname.split("/")[1];
+    else if (["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)) {
+      if (url.pathname === "/watch") id = url.searchParams.get("v");
+      else if (/^\/(shorts|embed)\//.test(url.pathname)) id = url.pathname.split("/")[2];
+    }
+    return /^[A-Za-z0-9_-]{11}$/.test(id || "") ? id : null;
+  } catch { return null; }
 }
 
-export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
+export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth, mediaLimiter) {
   // 1) Create signed upload URL
   // routes/fightClipsRoutes.js
-  router.post("/sign-upload", requireAuth, async (req, res) => {
+  router.post("/sign-upload", requireAuth, mediaLimiter, async (req, res) => {
     const userId = String(req.user.id);
-    const { fileExt, mimeType } = req.body;
-
-    if (!fileExt || !mimeType) {
-      return res.status(400).json({ message: "fileExt and mimeType required" });
-    }
-
+    const { fileExt, mimeType } = req.body || {};
+    const safeExt = videoExtension(fileExt, mimeType);
+    if (!safeExt) return res.status(400).json({ message: "Unsupported video type" });
     const clipId = crypto.randomUUID();
-    const safeExt = String(fileExt).replace(".", "").toLowerCase();
     const storagePath = `${userId}/${clipId}.${safeExt}`;
 
     try {
-      const { data, error } = await supabase.storage
+      const { data, error } = await supabaseAdmin.storage
         .from("fight_clips")
-        .createSignedUploadUrl(storagePath);
+        .createSignedUploadUrl(storagePath, { upsert: false });
 
       if (error) throw error;
 
@@ -62,7 +51,7 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
   });
 
   // 2) Save metadata AFTER upload succeeds
-  router.post("/create", requireAuth, async (req, res) => {
+  router.post("/create", requireAuth, mediaLimiter, async (req, res) => {
     const userId = String(req.user.id);
 
     const {
@@ -78,12 +67,15 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
       visibility = "public",
     } = req.body;
 
-    if (!storage_path) {
-      return res.status(400).json({ message: "storage_path required" });
+    if (!ownedClipPath(userId, storage_path)) {
+      return res.status(403).json({ message: "Invalid or unauthorized storage path" });
     }
-
-    if (!mime_type) {
-      return res.status(400).json({ message: "mime_type required" });
+    const extension = storage_path.split(".").pop();
+    if (!videoExtension(extension, mime_type) || !["public", "private"].includes(visibility)) {
+      return res.status(400).json({ message: "Invalid video type or visibility" });
+    }
+    if (file_size != null && (!Number.isSafeInteger(file_size) || file_size <= 0 || file_size > MAX_CLIP_BYTES)) {
+      return res.status(400).json({ message: "Invalid file size" });
     }
 
     if (!supabaseAdmin) {
@@ -93,20 +85,19 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
     }
 
     try {
-      const { data: existsData, error: existsError } =
-        await supabaseAdmin.storage
-          .from("fight_clips")
-          .createSignedUrl(storage_path, 60);
-
-      if (existsError) {
-        console.error("Uploaded object missing before DB insert:", {
-          message: existsError.message,
-          storage_path,
-        });
-
-        return res.status(400).json({
-          message: "Upload did not finish correctly. Please try again.",
-        });
+      // Check stored object metadata rather than trusting the client size.
+      const filename = storage_path.split("/")[1];
+      const { data: objects, error: objectsError } = await supabaseAdmin.storage
+        .from("fight_clips").list(userId, { search: filename, limit: 10 });
+      const object = objects?.find(entry => entry.name === filename);
+      if (objectsError || !object) {
+        return res.status(400).json({ message: "Upload did not finish correctly. Please try again." });
+      }
+      const actualSize = Number(object.metadata?.size);
+      const actualMime = object.metadata?.mimetype;
+      if (!Number.isSafeInteger(actualSize) || actualSize <= 0 || actualSize > MAX_CLIP_BYTES ||
+          actualMime !== VIDEO_MIME[extension]) {
+        return res.status(400).json({ message: "Uploaded video exceeds allowed limits or has invalid metadata" });
       }
       const { data, error } = await supabaseAdmin
         .from("fight_clips")
@@ -122,7 +113,7 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
             notes,
             storage_path,
             mime_type,
-            file_size,
+            file_size: actualSize,
             visibility,
             youtube_url: null,
             youtube_id: null,
@@ -193,7 +184,7 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
         }
 
         // Upload clips: sign only if storage_path exists
-        if (!clip.storage_path) {
+        if (!ownedClipPath(userId, clip.storage_path)) {
           return { ...clip, signed_url: null };
         }
 
@@ -234,7 +225,7 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
 
       const clipsWithUrls = await Promise.all(
         (clips || []).map(async (clip) => {
-          if (!clip.storage_path || !supabaseAdmin)
+          if (!ownedClipPath(userId, clip.storage_path) || !supabaseAdmin)
             return { ...clip, signed_url: null };
 
           const { data, error } = await supabaseAdmin.storage
@@ -284,7 +275,7 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
         return res.status(400).json({ message: "This clip is a YouTube link" });
       }
 
-      if (!clip.storage_path) {
+      if (!ownedClipPath(String(clip.user_id), clip.storage_path)) {
         return res
           .status(400)
           .json({ message: "Missing storage_path for upload clip" });
@@ -296,26 +287,16 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
         return res.status(403).json({ message: "Not allowed" });
       }
 
-      console.log("Signing clip storage path:", {
-        clipId,
-        storage_path: clip.storage_path,
-      });
 
       const { data, error } = await supabaseAdmin.storage
         .from("fight_clips")
         .createSignedUrl(clip.storage_path, 60 * 10);
 
       if (error) {
-        console.error("createSignedUrl error:", {
-          message: error.message,
-          name: error.name,
-          status: error.status,
-          storage_path: clip.storage_path,
-          clipId,
-        });
+        console.error("Unable to sign clip playback");
 
         return res.status(500).json({
-          message: error.message || "Failed to create play url",
+          message: "Failed to create play url",
         });
       }
 
@@ -327,7 +308,7 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
   });
 
   // 5) Get clips from youtube
-  router.post("/create-youtube", requireAuth, async (req, res) => {
+  router.post("/create-youtube", requireAuth, mediaLimiter, async (req, res) => {
     const userId = String(req.user.id);
 
     const {
@@ -345,6 +326,7 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
       return res.status(400).json({ message: "youtube_url required" });
     }
 
+    if (!["public", "private"].includes(visibility)) return res.status(400).json({ message: "Invalid visibility" });
     const youtube_id = extractYouTubeId(youtube_url);
     if (!youtube_id) {
       return res.status(400).json({ message: "Invalid YouTube URL" });
@@ -396,7 +378,8 @@ export default function fightClipsRoutes(supabase, supabaseAdmin, requireAuth) {
       });
     }
 
-    const limit = Math.min(parseInt(req.query.limit || "20", 10), 50);
+    const limit = Number(req.query.limit ?? 20);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) return res.status(400).json({ message: "Invalid limit" });
     const cursor = req.query.cursor || null; // created_at ISO
 
     try {

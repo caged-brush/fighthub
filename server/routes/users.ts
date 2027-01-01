@@ -1,6 +1,8 @@
 import express, { Request, Response, Router } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "../config/supabase.js";
+import { supabaseAsUser } from "../config/supabaseUser.js";
+import { isUuid } from "../middleware/security.js";
 import type { UserRole } from "../types/domain.js";
 
 interface FighterStats {
@@ -208,19 +210,21 @@ export default function usersRoute(
    */
   router.get(
     "/users/:id/last-message",
+    requireAuth,
     async (
       req: Request<UserParams, LastMessageResponse | ErrorResponse>,
       res: Response<LastMessageResponse | ErrorResponse>,
     ) => {
       const { id } = req.params;
       const currentUserId = req.user?.id;
+      if (!isUuid(id)) return res.status(400).json({ message: "Invalid user ID" });
 
       if (!currentUserId) {
         return res.status(401).json({ message: "Unauthorized" });
       }
 
       try {
-        const { data, error } = await supabase
+        const { data, error } = await supabaseAsUser(req.accessToken!)
           .from("messages")
           .select("message, timestamp")
           .or(
@@ -244,70 +248,10 @@ export default function usersRoute(
     },
   );
 
-  router.put(
-    "/users/role",
-    async (
-      req: Request<unknown, SetRoleResponse | ErrorResponse, SetRoleBody>,
-      res: Response<SetRoleResponse | ErrorResponse>,
-    ) => {
-      const authUserId = req.user?.id;
-      const { role } = req.body;
-
-      if (!authUserId) {
-        return res.status(401).json({ message: "Unauthorized" });
-      }
-
-      if (role !== "fighter" && role !== "scout") {
-        return res.status(400).json({ message: "Invalid role" });
-      }
-
-      try {
-        const { data: existingRole, error: roleError } = await supabase
-          .from("user_roles")
-          .select("role")
-          .eq("user_id", authUserId)
-          .maybeSingle();
-
-        if (roleError) throw roleError;
-
-        if (existingRole) {
-          return res
-            .status(403)
-            .json({ message: "Role already set and cannot be changed" });
-        }
-
-        const { error: insertRoleError } = await supabase
-          .from("user_roles")
-          .insert({
-            user_id: authUserId,
-            role,
-          });
-
-        if (insertRoleError) throw insertRoleError;
-
-        if (role === "fighter") {
-          const { error: fighterError } = await supabase
-            .from("fighters")
-            .insert({ user_id: authUserId });
-
-          if (fighterError) throw fighterError;
-        }
-
-        if (role === "scout") {
-          const { error: scoutError } = await supabase
-            .from("scouts")
-            .insert({ user_id: authUserId });
-
-          if (scoutError) throw scoutError;
-        }
-
-        return res.status(200).json({ message: "Role set successfully" });
-      } catch (err) {
-        console.error("Set role error:", err);
-        return res.status(500).json({ message: "Server error" });
-      }
-    },
-  );
+  // The canonical role assignment endpoint is POST /auth/set-role.
+  router.put("/users/role", requireAuth, (_req, res) => {
+    return res.status(410).json({ message: "Use /auth/set-role" });
+  });
 
   router.put(
     "/users/push-token",

@@ -2,12 +2,14 @@
 import express from "express";
 import fs from "fs";
 import path from "path";
+import { randomUUID } from "node:crypto";
+import { uploadFilename, validateMediaFile } from "../middleware/security.js";
 import ffmpeg from "fluent-ffmpeg";
 import { supabaseAdmin } from "../config/supabase.js"; // admin client
 
 const router = express.Router();
 
-export default function postsRoute(supabase, upload, uploadDir) {
+export default function postsRoute(supabase, upload, uploadDir, requireAuth, mediaLimiter) {
   const BUCKETS = {
     images: { name: "images", public: false },
     videos: { name: "videos", public: false },
@@ -16,7 +18,7 @@ export default function postsRoute(supabase, upload, uploadDir) {
   // Upload file to Supabase Storage
   async function uploadToStorage(file, bucketKey = "images") {
     const bucket = BUCKETS[bucketKey];
-    const filename = `${Date.now()}-${file.originalname}`;
+    const filename = uploadFilename(file.mimetype);
     const fileStream = fs.createReadStream(file.path);
 
     try {
@@ -48,20 +50,29 @@ export default function postsRoute(supabase, upload, uploadDir) {
   }
 
   // POST /post
-  router.post("/post", upload.single("media"), async (req, res) => {
-    const { user_id, caption } = req.body;
+  router.post("/post", requireAuth, mediaLimiter, upload.single("media"), async (req, res) => {
+    const user_id = req.user.id;
+    const { caption } = req.body;
+    if (req.body.user_id && req.body.user_id !== user_id) {
+      if (req.file?.path) fs.rmSync(req.file.path, { force: true });
+      return res.status(403).json({ error: "Cannot post as another user" });
+    }
     if (!req.file) return res.status(400).json({ error: "No media uploaded" });
 
     const fileType = req.file.mimetype?.split("/")[0] || "image";
     const inputPath = req.file.path;
 
     try {
+      if (!(await validateMediaFile(inputPath, req.file.mimetype))) {
+        fs.rmSync(inputPath, { force: true });
+        return res.status(400).json({ error: "Invalid media file" });
+      }
       // Video handling
       if (fileType === "video") {
-        const outputFilename = `${Date.now()}.mp4`;
+        const outputFilename = `${randomUUID()}.mp4`;
         const outputPath = path.join(uploadDir, outputFilename);
 
-        ffmpeg(inputPath)
+        ffmpeg(inputPath, { timeout: 120 })
           .output(outputPath)
           .videoCodec("libx264")
           .audioCodec("aac")
@@ -70,7 +81,7 @@ export default function postsRoute(supabase, upload, uploadDir) {
 
             try {
               const mediaPath = await uploadToStorage(
-                { ...req.file, path: outputPath, originalname: outputFilename },
+                { ...req.file, path: outputPath, mimetype: "video/mp4" },
                 "videos"
               );
               fs.existsSync(outputPath) && fs.unlinkSync(outputPath);
@@ -98,12 +109,13 @@ export default function postsRoute(supabase, upload, uploadDir) {
               console.error("Video upload error:", err);
               return res
                 .status(500)
-                .json({ error: err.message || "Upload failed" });
+                .json({ error: "Upload failed" });
             }
           })
           .on("error", (err) => {
-            console.error("ffmpeg error:", err);
-            fs.existsSync(inputPath) && fs.unlinkSync(inputPath);
+            console.error("Video processing failed");
+            fs.rmSync(inputPath, { force: true });
+            fs.rmSync(outputPath, { force: true });
             return res.status(500).json({ error: "Video processing failed" });
           })
           .run();
@@ -135,14 +147,17 @@ export default function postsRoute(supabase, upload, uploadDir) {
       return res.status(200).json(data);
     } catch (err) {
       fs.existsSync(inputPath) && fs.unlinkSync(inputPath);
-      return res.status(500).json({ error: err.message || "Server error" });
+      return res.status(500).json({ error: "Server error" });
     }
   });
 
   // GET /posts
-  router.get("/posts", async (req, res) => {
+  router.get("/posts", requireAuth, async (req, res) => {
     try {
-      const { page = 1, limit = 10, user_id } = req.query;
+      const { user_id } = req.query;
+      const page = Number(req.query.page ?? 1);
+      const limit = Number(req.query.limit ?? 10);
+      if (!Number.isSafeInteger(page) || page < 1 || page > 10000 || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) return res.status(400).json({ error: "Invalid pagination" });
       const start = (page - 1) * limit;
       const end = start + limit - 1;
 
@@ -210,20 +225,22 @@ export default function postsRoute(supabase, upload, uploadDir) {
       });
     } catch (err) {
       console.error("GET /posts error:", err);
-      return res.status(500).json({ error: err.message || "Server error" });
+      return res.status(500).json({ error: "Server error" });
     }
   });
 
   // DELETE /posts/:id
-  router.delete("/posts/:id", async (req, res) => {
+  router.delete("/posts/:id", requireAuth, async (req, res) => {
     try {
       const { data: post, error: fetchError } = await supabaseAdmin
         .from("posts")
         .select("media_url, type")
         .eq("id", req.params.id)
-        .single();
+        .eq("user_id", req.user.id)
+        .maybeSingle();
 
       if (fetchError) throw fetchError;
+      if (!post) return res.status(404).json({ error: "Post not found" });
 
       if (post?.media_url) {
         const bucket = post.type === "video" ? BUCKETS.videos : BUCKETS.images;
@@ -238,14 +255,15 @@ export default function postsRoute(supabase, upload, uploadDir) {
       const { error: delError } = await supabaseAdmin
         .from("posts")
         .delete()
-        .eq("id", req.params.id);
+        .eq("id", req.params.id)
+        .eq("user_id", req.user.id);
 
       if (delError) throw delError;
 
       return res.json({ message: "Post deleted successfully" });
     } catch (err) {
       console.error("DELETE /posts/:id error:", err);
-      return res.status(500).json({ error: err.message || "Server error" });
+      return res.status(500).json({ error: "Server error" });
     }
   });
 

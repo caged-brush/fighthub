@@ -5,10 +5,6 @@ export async function apiFetch(
   { method = "GET", body, token, headers } = {},
 ) {
   const url = `${API_URL}${path}`;
-  console.log("API_URL:", API_URL);
-  console.log("REQUEST URL:", url);
-  console.log("METHOD:", method);
-  console.log("TOKEN?", !!token);
 
   try {
     const res = await fetch(url, {
@@ -30,9 +26,6 @@ export async function apiFetch(
       data = text || null;
     }
 
-    console.log("STATUS:", res.status);
-    console.log("RESPONSE:", data);
-
     if (!res.ok) {
       const message =
         (data && (data.message || data.error)) ||
@@ -45,7 +38,6 @@ export async function apiFetch(
 
     return data;
   } catch (err) {
-    console.log("FETCH FAILED:", err);
     throw err;
   }
 }

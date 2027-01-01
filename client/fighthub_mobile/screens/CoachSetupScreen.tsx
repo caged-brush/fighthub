@@ -326,7 +326,7 @@ const CoachSetupScreen = () => {
       });
 
       const data = await parseJsonResponse<SaveGymResponse>(res);
-      console.log(isEditMode ? "Gym updated:" : "Gym created:", data);
+
 
       if (isEditMode) {
         Alert.alert("Success", "Gym information updated.");

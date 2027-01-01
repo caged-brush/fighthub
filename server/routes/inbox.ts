@@ -423,8 +423,8 @@ export default function inboxRoutes(
         return res.status(401).json({ message: "Unauthorized" });
       }
 
-      if (!bodyMessage) {
-        return res.status(400).json({ message: "Message is required." });
+      if (!bodyMessage || bodyMessage.length > 4000) {
+        return res.status(400).json({ message: "Message must contain 1–4000 characters." });
       }
 
       try {

@@ -12,7 +12,7 @@ export async function sendPushNotification(
   if (!expoPushToken) return;
 
   if (!Expo.isExpoPushToken(expoPushToken)) {
-    console.log("[push] invalid Expo token:", expoPushToken);
+    console.log("[push] invalid Expo token");
     return;
   }
 

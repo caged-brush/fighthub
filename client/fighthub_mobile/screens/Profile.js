@@ -179,7 +179,7 @@ export default function Profile() {
           const followData = await apiPost(`${API_URL}/is-following`, {
             followerId: authedUserId,
             followingId: profileUserId,
-          });
+          }, { token: userToken });
           setIsFollowing(!!followData?.isFollowing);
         } catch {
           setIsFollowing(false);
@@ -198,7 +198,7 @@ export default function Profile() {
       console.log("GET /fighters/:userId failed:", msg);
       Alert.alert("Error", "Failed to load fighter profile.");
     }
-  }, [profileUserId, viewingOwnProfile, authedUserId]);
+  }, [profileUserId, viewingOwnProfile, authedUserId, userToken]);
 
   const getUserPost = useCallback(async () => {
     if (!profileUserId) return;
@@ -230,7 +230,7 @@ export default function Profile() {
 
         const likedData = await apiPost(`${API_URL}/liked-posts`, {
           userId: authedUserId,
-        });
+        }, { token: userToken });
         const likedPostIds = likedData?.likedPostIds || [];
         setHasLiked(likedPostIds.includes(selectedPost.id));
       } catch {
@@ -240,7 +240,7 @@ export default function Profile() {
     };
 
     if (modalVisible && selectedPost) fetchLikes();
-  }, [modalVisible, selectedPost, authedUserId]);
+  }, [modalVisible, selectedPost, authedUserId, userToken]);
 
   const handleLike = async () => {
     if (!selectedPost) return;
@@ -253,14 +253,14 @@ export default function Profile() {
         await apiPost(`${API_URL}/unlike`, {
           userId: authedUserId,
           postId: selectedPost.id,
-        });
+        }, { token: userToken });
         setHasLiked(false);
         setPostLikes((p) => Math.max(p - 1, 0));
       } else {
         await apiPost(`${API_URL}/like`, {
           userId: authedUserId,
           postId: selectedPost.id,
-        });
+        }, { token: userToken });
         setHasLiked(true);
         setPostLikes((p) => p + 1);
       }
@@ -276,7 +276,7 @@ export default function Profile() {
       const data = await apiPost(`${API_URL}/follow`, {
         followingId: profileUserId,
         followerId: authedUserId,
-      });
+      }, { token: userToken });
       if (data?.message) setIsFollowing(true);
     } catch (error) {
       console.log("Error following user:", error?.message);
@@ -288,7 +288,7 @@ export default function Profile() {
       const data = await apiPost(`${API_URL}/unfollow`, {
         followingId: profileUserId,
         followerId: authedUserId,
-      });
+      }, { token: userToken });
       if (data?.message) setIsFollowing(false);
     } catch (error) {
       console.log("Error unfollowing user:", error?.message);

@@ -1,94 +1,37 @@
-import { RequestHandler } from "express";
+import type { RequestHandler } from "express";
 import { supabaseAdmin } from "../config/supabase.js";
 import type { AuthUser } from "../types/domain.js";
 
-interface ErrorResponse {
-  message: string;
-  code?: string | null;
-  status?: number | null;
-  details?: string | null;
-  hint?: string | null;
-  error?: string | null;
-}
-
 const requireAuth: RequestHandler = async (req, res, next) => {
-  console.log("[AUTH] start", req.method, req.originalUrl);
-
   const auth = req.headers.authorization || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : null;
+  if (!token) return res.status(401).json({ message: "No token" });
 
-  if (!token) {
-    console.log("[AUTH] no token");
-    return res
-      .status(401)
-      .json({ message: "No token" } satisfies ErrorResponse);
-  }
+  try {
+    const { data, error } = await supabaseAdmin.auth.getUser(token);
+    if (error || !data?.user) return res.status(401).json({ message: "Invalid token" });
 
-  console.log("[AUTH] token prefix", token.slice(0, 12));
+    const { data: profile, error: profileError } = await supabaseAdmin
+      .from("users")
+      .select("id, role, scout_onboarded, fighter_onboarded, coach_onboarded")
+      .eq("id", data.user.id)
+      .maybeSingle<AuthUser>();
+    if (profileError) return res.status(500).json({ message: "Profile lookup failed" });
 
-  const { data, error } = await supabaseAdmin.auth.getUser(token);
-
-  if (error || !data?.user) {
-    console.log("[AUTH] invalid token RAW", error);
-    return res.status(401).json({
-      message: "Invalid token",
-      code: error?.code ?? null,
-      status: error?.status ?? null,
-      error: error?.message ?? String(error),
-    } satisfies ErrorResponse);
-  }
-
-  console.log("[AUTH] user", data.user.id);
-
-  const { data: profile, error: profileError } = await supabaseAdmin
-    .from("users")
-    .select("id, role, scout_onboarded, fighter_onboarded, coach_onboarded")
-    .eq("id", data.user.id)
-    .maybeSingle<AuthUser>();
-
-  if (profileError) {
-    console.log("[AUTH] profileError RAW", profileError);
-    return res.status(500).json({
-      message: "Profile lookup failed",
-      code: profileError.code ?? null,
-      details: profileError.details ?? null,
-      hint: profileError.hint ?? null,
-      error: profileError.message ?? String(profileError),
-    } satisfies ErrorResponse);
-  }
-
-  if (!profile || !profile.role) {
-    console.log(
-      "[AUTH] missing/incomplete app user row for auth user",
-      data.user.id,
-    );
-
-    if (req.originalUrl.includes("/auth/set-role")) {
-      req.user = {
-        id: data.user.id,
-        role: "fighter",
-        fighter_onboarded: false,
-        scout_onboarded: false,
-        coach_onboarded: false,
-      } as AuthUser;
-
-      req.accessToken = token;
-      req.supabaseUser = data.user;
-
-      return next();
+    if (!profile || !profile.role) {
+      // Only this specific onboarding endpoint may accept an authenticated user without a profile.
+      if (req.method !== "POST" || req.baseUrl !== "/auth" || req.path !== "/set-role") {
+        return res.status(404).json({ message: "User profile not found" });
+      }
+      req.user = null;
+    } else {
+      req.user = profile;
     }
-
-    return res.status(404).json({
-      message: "User profile not found",
-    } satisfies ErrorResponse);
+    req.accessToken = token;
+    req.supabaseUser = data.user;
+    return next();
+  } catch {
+    return res.status(503).json({ message: "Authentication service unavailable" });
   }
-  console.log("[AUTH] profile ok", profile.id, profile.role);
-
-  req.user = profile;
-  req.accessToken = token;
-  req.supabaseUser = data.user;
-
-  next();
 };
-
 export default requireAuth;

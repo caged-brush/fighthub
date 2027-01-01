@@ -1,9 +1,15 @@
 import express from "express";
+import { supabaseAsUser } from "../config/supabaseUser.js";
+import { isUuid } from "../middleware/security.js";
 const router = express.Router();
 
-export default function likesRoute(supabase) {
-  router.post("/like", async (req, res) => {
-    const { userId, postId } = req.body;
+export default function likesRoute(supabase, requireAuth) {
+  router.post("/like", requireAuth, async (req, res) => {
+    const userId = req.user.id;
+    if (req.body?.userId && req.body.userId !== userId) return res.status(403).json({ message: "Forbidden" });
+    const supabase = supabaseAsUser(req.accessToken);
+    const { postId } = req.body;
+    if (!isUuid(postId)) return res.status(400).json({ message: "Invalid postId" });
     try {
       // Check if already liked
       const { data: existingLike, error: checkError } = await supabase
@@ -33,8 +39,12 @@ export default function likesRoute(supabase) {
     }
   });
 
-  router.post("/unlike", async (req, res) => {
-    const { userId, postId } = req.body;
+  router.post("/unlike", requireAuth, async (req, res) => {
+    const userId = req.user.id;
+    if (req.body?.userId && req.body.userId !== userId) return res.status(403).json({ message: "Forbidden" });
+    const supabase = supabaseAsUser(req.accessToken);
+    const { postId } = req.body;
+    if (!isUuid(postId)) return res.status(400).json({ message: "Invalid postId" });
     try {
       const { data, error } = await supabase
         .from("likes")
@@ -75,7 +85,7 @@ export default function likesRoute(supabase) {
 
   router.post("/like-counts", async (req, res) => {
     const { postIds } = req.body;
-    if (!Array.isArray(postIds) || postIds.length === 0) {
+    if (!Array.isArray(postIds) || postIds.length === 0 || postIds.length > 100 || !postIds.every(isUuid)) {
       return res
         .status(400)
         .json({ error: "postIds must be a non-empty array" });
@@ -108,8 +118,10 @@ export default function likesRoute(supabase) {
     }
   });
 
-  router.post("/liked-posts", async (req, res) => {
-    const { userId } = req.body;
+  router.post("/liked-posts", requireAuth, async (req, res) => {
+    const userId = req.user.id;
+    if (req.body?.userId && req.body.userId !== userId) return res.status(403).json({ message: "Forbidden" });
+    const supabase = supabaseAsUser(req.accessToken);
     try {
       const { data, error } = await supabase
         .from("likes")
